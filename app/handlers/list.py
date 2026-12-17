@@ -1,3 +1,5 @@
+import html
+
 from aiogram import F, Router
 from aiogram.types import (
     BufferedInputFile,
@@ -7,6 +9,7 @@ from aiogram.types import (
     Message,
 )
 
+from app.categories import INCOME
 from app.config import settings
 from app.db.base import async_session
 from app.keyboards.periods import PERIODS, get_period_keyboard
@@ -21,17 +24,21 @@ def _build_list_text(expenses, page: int, total_pages: int) -> str:
     if not expenses:
         return "📭 Xarajatlar topilmadi."
 
-    lines = [f"📋 Xarajatlar ro'yxati  ({page + 1}/{total_pages})\n"]
+    lines = [f"📋 Tranzaksiyalar ro'yxati  ({page + 1}/{total_pages})\n"]
     for exp in expenses:
         date = exp.transaction_time or exp.created_at
         date_str = date.strftime("%d.%m.%Y %H:%M") if date else "—"
         total_line = ""
         if exp.original_amount is not None:
             total_line = f"🧾 Jami: {format_amount(exp.original_amount)} UZS\n"
+        income = exp.kind == INCOME
+        who = f"👤 {html.escape(exp.counterparty)}\n" if exp.counterparty else ""
         lines.append(
             f"📅 {date_str}\n"
-            f"💰 {format_amount(exp.amount)} UZS\n"
+            f"{'➕' if income else '💰'} {'+' if income else ''}{format_amount(exp.amount)} UZS"
+            f"  ·  {exp.category or '❓'}\n"
             f"{total_line}"
+            f"{who}"
             f"🏪 {exp.merchant or '-'}\n"
         )
     return "\n".join(lines)
@@ -108,7 +115,7 @@ async def handle_pdf_period(callback: CallbackQuery) -> None:
 
     if not expenses:
         await callback.message.edit_text(
-            f"📭 '{period_label}' davomida xarajatlar topilmadi."
+            f"📭 '{period_label}' davomida tranzaksiyalar topilmadi."
         )
         await callback.answer()
         return

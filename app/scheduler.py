@@ -44,7 +44,7 @@ async def _send_notification(bot: Bot, count: int) -> None:
     )
     await bot.send_message(
         settings.OWNER_ID,
-        f"🔔 Sizda <b>{count} ta</b> kategoriyalanmagan xarajat bor.\n\n"
+        f"🔔 Sizda <b>{count} ta</b> kategoriyalanmagan tranzaksiya bor.\n\n"
         "Ularni kategoriyalarga ajratamizmi?",
         reply_markup=kb,
     )

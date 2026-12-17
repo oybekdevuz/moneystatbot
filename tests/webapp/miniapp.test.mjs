@@ -17,7 +17,10 @@ const CATS = [
   ["Oziq-ovqat","🍽"],["Transport","🚗"],["Kommunal","🏠"],["Kiyim","👕"],
   ["Sog'liqni saqlash","💊"],["Ta'lim","📚"],["Ko'ngilochar","🎮"],
   ["Uy-ro'zg'or","🛒"],["Telefon","📱"],["Qarz berish","🤝"],
-  ["Naqdlashtirish","💵"],["Boshqa","📦"],
+  ["Naqdlashtirish","💵"],["Biznes","💼"],["Jamg'arma","🐷"],["Boshqa","📦"],
+];
+const INCOME_CATS = [
+  ["Oylik","💰"],["Biznes","💼"],["Qarz","🤝"],["O'z kartamdan","🔁"],["Boshqa","📦"],
 ];
 
 const iso = (back) => {
@@ -44,10 +47,17 @@ const RAW = [
   [12,"16:30","QARZ","Qarz berish",200000,null],
 ];
 const EXPENSES = RAW.map(([day,t,m,c,a,o],i)=>({
-  id:i+1, amount:a, original_amount:o, merchant:m, card_type:"uzcard",
-  card_last4:"4321", balance_after:1250000, category:c,
+  id:i+1, kind:"expense", amount:a, original_amount:o, merchant:m, card_type:"uzcard",
+  card_last4:"4321", balance_after:1250000, category:c, counterparty:null,
   date:`${iso(day)} ${t}`, ts:`${iso(day)}T${t}`,
 }));
+// Kirimlar statistikaga emas, faqat ro'yxat va "Belgilash"ga kiradi
+// (statistika fixture'i xarajatlar bo'yicha qurilgan).
+const INCOMES = [
+  {id:101, kind:"income", amount:8000000, original_amount:null, merchant:"OYLIK",
+   card_type:"humo", card_last4:"1111", balance_after:null, category:null, counterparty:null,
+   date:`${iso(0)} 10:00`, ts:`${iso(0)}T10:00`},
+];
 
 const agg = {};
 for (const e of EXPENSES) agg[e.category] = (agg[e.category] || 0) + e.amount;
@@ -59,10 +69,16 @@ const ITEMS = Object.entries(agg).sort((a,b)=>b[1]-a[1]).map(([c,v])=>({
 }));
 
 const FX = {
-  categories: CATS.map(([value,emoji])=>({value,emoji})),
-  pending: EXPENSES.filter(e=>!e.category),
-  expenses: EXPENSES,
-  stats: {total: TOTAL, items: ITEMS},
+  categories: [
+    ...CATS.map(([value,emoji])=>({value, emoji, kind:"expense", debt: value==="Qarz berish"})),
+    ...INCOME_CATS.map(([value,emoji])=>({value, emoji, kind:"income", debt: value==="Qarz"})),
+  ],
+  pending: [...INCOMES, ...EXPENSES.filter(e=>!e.category)],
+  expenses: [...INCOMES, ...EXPENSES].sort((a,b)=>b.ts.localeCompare(a.ts)),
+  stats: {kind:"expense", total: TOTAL, items: ITEMS,
+          summary:{income: 8000000, expense: TOTAL, savings: 2000000}},
+  debts: [{name:"Alisher", given:500000, received:200000, balance:300000},
+          {name:"Bobur", given:0, received:1000000, balance:-1000000}],
 };
 
 function buildDom(scheme) {
@@ -71,15 +87,20 @@ function buildDom(scheme) {
     window.Telegram = {WebApp:{ready(){},expand(){},colorScheme:${JSON.stringify(scheme)},
       HapticFeedback:{impactOccurred(){}},onEvent(){},initData:"stub",showAlert(){}}};
     const FX = ${JSON.stringify(FX)};
-    window.fetch = async (url)=>{
+    window.__calls = [];
+    window.fetch = async (url, opts={})=>{
       const u = new URL(url, location.origin);
+      window.__calls.push({path:u.pathname, query:u.search, body: opts.body ? JSON.parse(opts.body) : null});
       let data;
       if(u.pathname==="/api/categories") data = FX.categories;
+      else if(u.pathname==="/api/debts") data = FX.debts;
+      else if(u.pathname==="/api/categorize") data = {ok:true, counterparty: JSON.parse(opts.body).counterparty || null};
       else if(u.pathname==="/api/pending") data = FX.pending;
       else if(u.pathname==="/api/stats") data = FX.stats;
       else if(u.pathname==="/api/expenses"){
         const c = u.searchParams.get("category");
-        data = c ? FX.expenses.filter(e=>(e.category||"Kategoriyalanmagan")===c) : FX.expenses;
+        const k = u.searchParams.get("kind");
+        data = FX.expenses.filter(e=>(!c || (e.category||"Kategoriyalanmagan")===c) && (!k || e.kind===k));
       } else data = {ok:true};
       return {ok:true, status:200, json: async()=>data};
     };
@@ -104,8 +125,54 @@ async function run(scheme) {
   const $$ = (s)=>[...window.document.querySelectorAll(s)];
   await sleep(400);
 
+  // ---- Belgilash: kirim kartochkasi ----
+  const incCard = $$("#pending .card").find(c=>c.textContent.includes("➕ Kirim"));
+  ok(!!incCard, "kirim kartochkasi '➕ Kirim' belgisi bilan");
+  const incChips = incCard ? [...incCard.querySelectorAll(".chips .chip")].map(b=>b.textContent) : [];
+  ok(incChips.some(t=>t.includes("Oylik")) && incChips.some(t=>t.includes("O'z kartamdan")),
+     "kirimda kirim kategoriyalari", incChips.join(","));
+  ok(!incChips.some(t=>t.includes("Jamg'arma") || t.includes("Oziq-ovqat")),
+     "kirimda xarajat kategoriyalari yo'q");
+  ok(incCard && ![...incCard.querySelectorAll(".mini")].some(b=>b.textContent.includes("Ulush")),
+     "kirimda 'Ulush' tugmasi yo'q");
+  ok(incCard && incCard.querySelector(".amount").textContent.startsWith("+"), "kirim summasi + bilan");
+
+  const expCard = $$("#pending .card").find(c=>!c.textContent.includes("➕ Kirim"));
+  const expChips = [...expCard.querySelectorAll(".chips .chip")].map(b=>b.textContent);
+  ok(expChips.some(t=>t.includes("Jamg'arma")) && expChips.some(t=>t.includes("Biznes")),
+     "xarajatda 🐷 Jamg'arma va 💼 Biznes bor");
+  ok(!expChips.some(t=>t.includes("Oylik")), "xarajatda kirim kategoriyalari yo'q");
+
+  // Qarz tanlanganda ism so'raladi va kategoriya bilan birga yuboriladi
+  [...incCard.querySelectorAll(".chips .chip")].find(b=>b.textContent.includes("Qarz")).onclick();
+  await sleep(100);
+  const nb = incCard.querySelector(".namebox");
+  ok(!!nb, "🤝 Qarz tanlanganda ism so'raladi");
+  ok(nb && nb.textContent.includes("Kimdan"), "kirimda 'Kimdan' deb so'raladi");
+  ok(!window.__calls.some(c=>c.path==="/api/categorize"), "ism kiritilmaguncha hech narsa saqlanmaydi");
+  ok(nb && [...nb.querySelectorAll(".chip")].some(b=>b.textContent.includes("Alisher")),
+     "oldingi ismlar tugma bo'lib chiqadi");
+  nb.querySelector(".ninp").value = "  Sardor ";
+  nb.querySelector(".nok").onclick();
+  await sleep(300);
+  const cat = window.__calls.find(c=>c.path==="/api/categorize");
+  ok(cat && cat.body.category==="Qarz" && cat.body.counterparty==="Sardor" && cat.body.id===101,
+     "kategoriya + ism bitta so'rovda", JSON.stringify(cat && cat.body));
+  ok(!$$("#pending .card").includes(incCard), "saqlangach kartochka yo'qoladi");
+
   $('.tab[data-tab="stats"]').onclick();
   await sleep(300);
+
+  // ---- Statistika: jamlar, tur tanlovi, qarzlar ----
+  const tiles = $$("#stats .sumtile").map(t=>t.textContent.replace(/\s+/g," "));
+  ok(tiles.length === 3, "kirim / xarajat / jamg'arma jamlari", tiles.join(" | "));
+  ok(tiles[2] && tiles[2].includes("Jamg'arma") && tiles[2].includes("2 000 000"), "jamg'arma alohida");
+  ok(window.__calls.some(c=>c.path==="/api/stats" && c.query.includes("kind=expense")),
+     "statistika sukut bo'yicha xarajatlar");
+  const debtRows = $$("#stats .debtrow");
+  ok(debtRows.length === 2, "qarzlar bo'limi", `${debtRows.length}`);
+  ok(debtRows[0] && debtRows[0].textContent.includes("sizga qarzdor"), "musbat qoldiq — sizga qarzdor");
+  ok(debtRows[1] && debtRows[1].textContent.includes("siz qarzdorsiz"), "manfiy qoldiq — siz qarzdorsiz");
 
   ok($$(".donutwrap .slice").length === 8,
      "diagramma 8 bo'lakdan oshmaydi (palitrada 8 slot)", `${$$(".donutwrap .slice").length}`);
@@ -173,13 +240,44 @@ async function run(scheme) {
   $("#stats .dapply").onclick(); await sleep(300);
   ok($("#stats .rangebtn").classList.contains("active"), "sana qo'llangach tugma faollashadi");
 
+  // Kirimlar ko'rinishiga o'tish
+  $$("#stats .kindtabs .period").find(b=>b.dataset.k==="income").onclick();
+  await sleep(300);
+  ok(window.__calls.some(c=>c.path==="/api/stats" && c.query.includes("kind=income")),
+     "➕ Kirimlar tanlanganda kind=income so'raladi");
+  $$("#stats .kindtabs .period").find(b=>b.dataset.k==="expense").onclick();
+  await sleep(300);
+
   // Ro'yxat
   $('.tab[data-tab="list"]').onclick(); await sleep(300);
-  ok($$("#list .lrow").length === EXPENSES.length, "barcha yozuvlar", `${$$("#list .lrow").length}`);
+  const total = EXPENSES.length + INCOMES.length;
+  ok($$("#list .lrow").length === total, "barcha yozuvlar (kirim ham)", `${$$("#list .lrow").length}`);
+  const incRow = $$("#list .lrow").find(r=>r.querySelector(".lamt").textContent.startsWith("+"));
+  ok(!!incRow && incRow.querySelector(".lamt").classList.contains("inc"), "kirim qatori + va yashil");
+  const todaySum = EXPENSES.filter(e=>e.ts.startsWith(iso(0))).reduce((a,e)=>a+e.amount,0);
+  const head0 = $("#list .dayhead .dsum").textContent.replace(/\D/g,"");
+  ok(head0 === String(todaySum), "kun jamiga kirim qo'shilmaydi", `${head0} vs ${todaySum}`);
   ok($$("#list .dayhead").length >= 3, "kunlar bo'yicha guruhlangan");
   ok(/UZS/.test($("#list .dayhead").textContent), "kun sarlavhasida o'sha kunning jami summasi");
-  ok($$("#list .lrow.uncat").length === 1, "kategoriyalanmagan yozuv ajratilgan");
+  ok($$("#list .lrow.uncat").length === 1 + INCOMES.length, "kategoriyalanmagan yozuvlar ajratilgan");
   ok($$("#list .lamt").every(e=>e.textContent.trim()), "har bir qatorda summa ko'rinadi");
+
+  // ---- Qo'lda qo'shish: kirim + qarz ismi ----
+  $('.tab[data-tab="add"]').onclick(); await sleep(100);
+  $$("#add .kindtabs .period").find(b=>b.dataset.k==="income").onclick(); await sleep(50);
+  const addChips = $$("#m-cats .chip").map(b=>b.textContent);
+  ok(addChips.some(t=>t.includes("Oylik")) && !addChips.some(t=>t.includes("Jamg'arma")),
+     "qo'shishda ➕ Kirim tanlansa kirim kategoriyalari");
+  ok($("#m-who").style.display === "none", "ism maydoni faqat qarzda chiqadi");
+  $$("#m-cats .chip").find(b=>b.textContent.includes("Qarz")).onclick();
+  ok($("#m-who").style.display === "block" && $("#m-who").placeholder.includes("Kimdan"),
+     "🤝 Qarz tanlanganda 'Kimdan' maydoni");
+  $("#m-amount").value = "1 500 000"; $("#m-who").value = "Bobur";
+  $("#m-save").onclick(); await sleep(100);
+  const man = window.__calls.filter(c=>c.path==="/api/manual").pop();
+  ok(man && man.body.kind==="income" && man.body.category==="Qarz" && man.body.counterparty==="Bobur"
+     && man.body.amount==="1 500 000", "kirim turi, kategoriya va ism yuboriladi", JSON.stringify(man && man.body));
+  $$("#add .kindtabs .period").find(b=>b.dataset.k==="expense").onclick(); await sleep(50);
 
   // Mavzu. jsdom maxsus xossalarni `:root` dan `body` ga meros qilmaydi,
   // shuning uchun ikkala elementdan ham o'qiymiz: qorong'i qiymat `body`

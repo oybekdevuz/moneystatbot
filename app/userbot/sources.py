@@ -16,7 +16,10 @@ class SourceBot:
 
 SOURCE_BOTS: list[SourceBot] = [
     SourceBot(username="CardXabarBot", label="UzCard", default_enabled=True),
-    SourceBot(username="HUMOcardbot", label="Humo", default_enabled=False),
+    # Ilgari Humo sukut bo'yicha o'chiq edi: ⚙️ Sozlamalar'da yoqilmaguncha
+    # uning xabarlari jimgina tashlab yuborilardi va foydalanuvchi buni
+    # sezmasdi. Kerak bo'lmasa o'chirib qo'yish mumkin.
+    SourceBot(username="HUMOcardbot", label="Humo", default_enabled=True),
 ]
 
 SOURCE_BY_USERNAME: dict[str, SourceBot] = {

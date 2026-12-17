@@ -10,6 +10,7 @@ from aiohttp import web
 
 from app.config import settings
 from app.handlers import (
+    debt,
     expense,
     manage,
     pending,
@@ -52,6 +53,7 @@ def create_dispatcher() -> Dispatcher:
     dp.include_router(pending.router)
     dp.include_router(manage.router)
     dp.include_router(share.router)
+    dp.include_router(debt.router)
     dp.include_router(expense.router)
     dp.include_router(list_handler.router)
     dp.include_router(stats.router)

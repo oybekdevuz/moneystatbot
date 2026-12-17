@@ -16,6 +16,9 @@
     --link: var(--tg-theme-link-color, #2ea6ff);
     --hairline: rgba(128,128,128,.16);
     --warn: #d9822b;
+    /* Kirim (➕) summalari. Yorug' fonda kontrast yetarli bo'lishi uchun
+       to'qroq yashil. */
+    --pos: #1a8f4e;
     /* Diagramma chizig'i uchun yagona rang (kattalikni ko'rsatadi, shaxsni
        emas — shaxs emoji va nom orqali beriladi). Yorug'/qorong'i sirtga
        nisbatan kontrasti tekshirilgan. */
@@ -28,11 +31,11 @@
     --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#eda100;
     --s5:#e87ba4; --s6:#008300; --s7:#4a3aa7; --s8:#e34948;
   }
-  body[data-scheme="dark"]{ --series:#3987e5; --hairline:rgba(160,160,160,.18); --warn:#e0a458;
+  body[data-scheme="dark"]{ --series:#3987e5; --hairline:rgba(160,160,160,.18); --warn:#e0a458; --pos:#34c759;
     --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500;
     --s5:#d55181; --s6:#008300; --s7:#9085e9; --s8:#e66767; }
   @media (prefers-color-scheme: dark){
-    body:not([data-scheme="light"]){ --series:#3987e5; --hairline:rgba(160,160,160,.18); --warn:#e0a458;
+    body:not([data-scheme="light"]){ --series:#3987e5; --hairline:rgba(160,160,160,.18); --warn:#e0a458; --pos:#34c759;
       --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500;
       --s5:#d55181; --s6:#008300; --s7:#9085e9; --s8:#e66767; }
   }
@@ -164,6 +167,27 @@
   .loading{text-align:center;color:var(--hint);padding:40px;}
   .inp{width:100%;padding:12px;border-radius:10px;border:1px solid rgba(128,128,128,.25);
     background:var(--sec-bg);color:var(--text);font-size:16px;margin-bottom:10px;}
+  /* ---- Kirim / jamg'arma / qarz ---- */
+  .sumrow{display:flex;gap:8px;margin-bottom:12px;}
+  .sumtile{flex:1 1 0;min-width:0;background:var(--bg);border-radius:13px;padding:10px 6px;
+    text-align:center;box-shadow:0 1px 3px rgba(0,0,0,.06);}
+  .sumtile .sl{font-size:11px;color:var(--hint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .sumtile .sv{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:3px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .kindtabs{display:flex;gap:7px;margin-bottom:12px;}
+  .kindtabs .period{flex:1 1 0;min-width:0;}
+  .inc{color:var(--pos);}
+  .neg{color:#ff3b30;}
+  .kindtag{font-size:12px;font-weight:700;color:var(--pos);margin-bottom:3px;}
+  .sechead{font-size:12px;font-weight:600;color:var(--hint);padding:0 4px 7px;margin-top:18px;}
+  .debtrow{display:flex;align-items:center;gap:11px;padding:12px 13px;border-top:1px solid var(--hairline);}
+  .debtrow:first-child{border-top:none;}
+  .debtrow .nm{flex:1;min-width:0;}
+  .debtrow .ico{flex:0 0 34px;height:34px;border-radius:10px;background:var(--sec-bg);
+    display:flex;align-items:center;justify-content:center;font-size:17px;}
+  .debtrow .dnm{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .debtrow .dst{font-size:11px;color:var(--hint);font-weight:400;}
+  .debtrow .bal{font-weight:700;font-variant-numeric:tabular-nums;text-align:right;flex-shrink:0;}
   .save{width:100%;padding:13px;border:none;border-radius:11px;background:var(--accent);
     color:var(--accent-text);font-size:15px;font-weight:600;margin-top:14px;cursor:pointer;}
 </style>
@@ -186,6 +210,14 @@ const tg = window.Telegram.WebApp;
 tg.ready(); tg.expand();
 const INIT = tg.initData || "";
 let CATS = [];
+// Kategoriya har doim yozuv turi bilan birga: "Biznes" va "Boshqa" ham
+// xarajatda, ham kirimda bor.
+const catsFor = (kind)=> CATS.filter(c=>(c.kind||"expense")===(kind||"expense"));
+const isIncome = (exp)=> exp.kind === "income";
+// Statistika va kun jamlarida hisobga olinmaydigan kategoriyalar (serverdagi
+// `app/categories.py` bilan bir xil qoida).
+const SAVINGS = "Jamg'arma";
+let STATS_KIND = "expense";
 // Har bir ko'rinishning o'z filtri. `from`/`to` to'ldirilgan bo'lsa u tayyor
 // davrdan ustun turadi (serverdagi `resolve_range` ham shu qoidaga amal qiladi).
 const FILTERS = {
@@ -228,24 +260,35 @@ document.querySelectorAll(".tab").forEach(t=>{
 });
 
 // ---- Qo'lda qo'shish ----
+let ADD_KIND = "expense";
 function renderAdd(){
   const view = document.getElementById("add");
   view.innerHTML = `<div class="card">
-    <div style="font-weight:600;margin-bottom:12px">➕ Yangi xarajat</div>
+    <div class="kindtabs">
+      <button class="period${ADD_KIND==="expense"?" active":""}" data-k="expense">➖ Xarajat</button>
+      <button class="period${ADD_KIND==="income"?" active":""}" data-k="income">➕ Kirim</button>
+    </div>
     <input id="m-amount" class="inp" type="text" inputmode="decimal" placeholder="Summa (UZS)">
-    <input id="m-merchant" class="inp" type="text" placeholder="Nomi / do'kon (ixtiyoriy)">
+    <input id="m-merchant" class="inp" type="text" placeholder="Izoh (ixtiyoriy)">
     <div style="margin:6px 0 8px;color:var(--hint);font-size:13px">Kategoriya:</div>
     <div class="chips" id="m-cats"></div>
+    <input id="m-who" class="inp" type="text" maxlength="100" style="display:none;margin-top:10px">
     <button id="m-save" class="save">💾 Saqlash</button>
     <div id="m-msg" style="text-align:center;margin-top:11px;font-size:14px"></div>
   </div>`;
+  view.querySelectorAll(".kindtabs .period").forEach(b=>{
+    b.onclick = ()=>{ haptic(); ADD_KIND = b.dataset.k; renderAdd(); };
+  });
   const cats = view.querySelector("#m-cats");
+  const who = view.querySelector("#m-who");
+  who.placeholder = ADD_KIND==="income" ? "🤝 Kimdan keldi? (ism)" : "🤝 Kimga berdingiz? (ism)";
   let sel = null;
-  CATS.forEach(c=>{
+  catsFor(ADD_KIND).forEach(c=>{
     const b = document.createElement("button");
     b.className = "chip"; b.textContent = c.emoji + " " + c.value;
     b.onclick = ()=>{ cats.querySelectorAll(".chip").forEach(x=>x.classList.remove("sel"));
-      b.classList.add("sel"); sel = c.value; haptic(); };
+      b.classList.add("sel"); sel = c; haptic();
+      who.style.display = c.debt ? "block" : "none"; };
     cats.appendChild(b);
   });
   view.querySelector("#m-save").onclick = async ()=>{
@@ -256,29 +299,103 @@ function renderAdd(){
     const merchant = view.querySelector("#m-merchant").value;
     if(!amount){ msg.style.color="#ff3b30"; msg.textContent="❌ Summani kiriting"; return; }
     if(!sel){ msg.style.color="#ff3b30"; msg.textContent="❌ Kategoriyani tanlang"; return; }
+    const counterparty = sel.debt ? who.value.trim() : "";
     try{
-      await api("/api/manual",{method:"POST",body:JSON.stringify({amount,merchant,category:sel})});
+      await api("/api/manual",{method:"POST",body:JSON.stringify(
+        {amount, merchant, kind:ADD_KIND, category:sel.value, counterparty})});
+      if(counterparty) rememberName(counterparty);
       haptic(); msg.style.color="#34c759"; msg.textContent="✅ Saqlandi!";
       view.querySelector("#m-amount").value=""; view.querySelector("#m-merchant").value="";
+      who.value=""; who.style.display="none";
       cats.querySelectorAll(".chip").forEach(x=>x.classList.remove("sel")); sel=null;
     }catch(e){ msg.style.color="#ff3b30"; msg.textContent="❌ Xato: "+e.message; }
   };
+}
+
+// ---- Qarz: ism so'rash ----
+//
+// Ismlar qarzlar hisobotidagi odamlardan olinadi va tugma sifatida taklif
+// qilinadi: bir odam har safar boshqacha yozilsa hisobot bo'linib ketardi.
+let DEBT_NAMES = null;
+async function recentNames(){
+  if(DEBT_NAMES === null){
+    try{ DEBT_NAMES = (await api("/api/debts")).map(d=>d.name).filter(n=>n && n!=="Ismsiz"); }
+    catch(e){ DEBT_NAMES = []; }
+  }
+  return DEBT_NAMES;
+}
+function rememberName(name){
+  if(!DEBT_NAMES) return;
+  const key = name.trim().toLowerCase();
+  if(!DEBT_NAMES.some(n=>n.toLowerCase()===key)) DEBT_NAMES.unshift(name.trim());
+}
+
+function nameBox(kind, onSubmit){
+  const box = document.createElement("div");
+  box.className = "sbox open namebox";
+  box.innerHTML = `<div class="meta">${kind==="income" ? "🤝 Kimdan keldi?" : "🤝 Kimga berdingiz?"}</div>
+    <div class="chips nmchips"></div>
+    <div style="display:flex;gap:7px;margin-top:9px">
+      <input class="inp ninp" style="margin:0;flex:1" type="text" maxlength="100" placeholder="Ism">
+      <button class="mini nok" style="flex:0 0 56px;background:var(--accent);color:var(--accent-text)">✔️</button>
+    </div>
+    <button class="mini nskip" style="width:100%;margin-top:9px">⏭ Ismsiz saqlash</button>
+    <div class="serr"></div>`;
+  const submit = async (name)=>{
+    try{ await onSubmit(name); if(name) rememberName(name); }
+    catch(e){ box.querySelector(".serr").textContent = "❌ "+e.message; }
+  };
+  box.onclick = (ev)=>ev.stopPropagation();
+  box.querySelector(".nok").onclick = ()=>{
+    const v = box.querySelector(".ninp").value.trim();
+    if(!v){ box.querySelector(".serr").textContent = "❌ Ismni yozing yoki ⏭ ni bosing"; return; }
+    haptic(); submit(v);
+  };
+  box.querySelector(".nskip").onclick = ()=>{ haptic(); submit(""); };
+  recentNames().then(names=>{
+    const wrap = box.querySelector(".nmchips");
+    names.slice(0,6).forEach(n=>{
+      const b = document.createElement("button");
+      b.className = "chip"; b.textContent = "👤 " + n;
+      b.onclick = ()=>{ haptic(); submit(n); };
+      wrap.appendChild(b);
+    });
+  });
+  return box;
+}
+
+// Kategoriya tanlash. Qarz kategoriyasida avval ism so'raladi, keyin bitta
+// so'rov bilan kategoriya ham, ism ham saqlanadi.
+function pickCategory(exp, c, host, done){
+  const old = host.querySelector(".namebox");
+  if(old) old.remove();
+  const save = async (counterparty)=>{
+    const r = await api("/api/categorize",{method:"POST",
+      body:JSON.stringify({id:exp.id, category:c.value, counterparty})});
+    exp.category = c.value; exp.counterparty = r.counterparty ?? null;
+    done();
+  };
+  if(c.debt){ host.appendChild(nameBox(exp.kind, save)); return; }
+  return save(null);
 }
 
 // ---- Pending ----
 function catChips(exp){
   const wrap = document.createElement("div");
   wrap.className = "chips";
-  CATS.forEach(c=>{
+  catsFor(exp.kind).forEach(c=>{
     const b = document.createElement("button");
     b.className = "chip";
     b.textContent = c.emoji + " " + c.value;
     b.onclick = async ()=>{
       haptic();
-      await api("/api/categorize",{method:"POST",body:JSON.stringify({id:exp.id,category:c.value})});
       const card = wrap.closest(".card");
-      card.style.transition="opacity .2s"; card.style.opacity="0";
-      setTimeout(()=>{ card.remove(); updatePendingBadge(-1); checkPendingEmpty(); }, 200);
+      try{
+        await pickCategory(exp, c, card, ()=>{
+          card.style.transition="opacity .2s"; card.style.opacity="0";
+          setTimeout(()=>{ card.remove(); updatePendingBadge(-1); checkPendingEmpty(); }, 200);
+        });
+      }catch(e){ tg.showAlert ? tg.showAlert(e.message) : alert(e.message); }
     };
     wrap.appendChild(b);
   });
@@ -291,7 +408,9 @@ function expenseTools(exp, onChange, onDelete){
   const row = document.createElement("div"); row.className = "trow";
   const sbtn = document.createElement("button"); sbtn.className = "mini"; sbtn.textContent = "➗ Ulush";
   const dbtn = document.createElement("button"); dbtn.className = "mini danger"; dbtn.textContent = "🗑 O'chirish";
-  row.appendChild(sbtn); row.appendChild(dbtn);
+  // Kirimni "bo'lishib" bo'lmaydi — ulush tugmasi faqat xarajatda.
+  if(!isIncome(exp)) row.appendChild(sbtn);
+  row.appendChild(dbtn);
   const box = document.createElement("div"); box.className = "sbox";
   wrap.appendChild(row); wrap.appendChild(box);
 
@@ -299,7 +418,7 @@ function expenseTools(exp, onChange, onDelete){
     box.classList.toggle("open"); if(box.classList.contains("open")) drawBox(); };
 
   dbtn.onclick = (ev)=>{ ev.stopPropagation();
-    tg.showConfirm("Bu xarajat o'chirilsinmi?", async(ok)=>{ if(!ok) return; haptic();
+    tg.showConfirm("Bu yozuv o'chirilsinmi?", async(ok)=>{ if(!ok) return; haptic();
       await api("/api/delete",{method:"POST",body:JSON.stringify({id:exp.id})});
       onDelete();
     });
@@ -355,7 +474,7 @@ function expenseTools(exp, onChange, onDelete){
 function checkPendingEmpty(){
   const view = document.getElementById("pending");
   if(!view.querySelector(".card")){
-    view.innerHTML = '<div class="empty"><div class="big">🎉</div>Barcha xarajatlar belgilangan!</div>';
+    view.innerHTML = '<div class="empty"><div class="big">🎉</div>Barcha tranzaksiyalar belgilangan!</div>';
   }
 }
 
@@ -369,12 +488,15 @@ async function loadPending(){
     rows.forEach(exp=>{
       const card = document.createElement("div");
       card.className="card";
-      card.innerHTML = `<div class="amount"></div>
+      card.innerHTML = `${isIncome(exp) ? '<div class="kindtag">➕ Kirim</div>' : ""}
+        <div class="amount"></div>
         <div class="meta tot"></div>
         <div class="meta">🏪 ${esc(exp.merchant||"-")}</div>
         <div class="meta">📅 ${esc(exp.date||"—")}</div>`;
       const refresh = ()=>{
-        card.querySelector(".amount").textContent = `💰 ${fmt(exp.amount)} UZS`;
+        const amt = card.querySelector(".amount");
+        amt.textContent = isIncome(exp) ? `+${fmt(exp.amount)} UZS` : `💰 ${fmt(exp.amount)} UZS`;
+        amt.classList.toggle("inc", isIncome(exp));
         const tot = card.querySelector(".tot");
         tot.textContent = exp.original_amount ? `🧾 Jami to'lov: ${fmt(exp.original_amount)} UZS` : "";
       };
@@ -461,15 +583,56 @@ function donutSVG(slices){
 }
 
 // ---- Statistika ----
+// Davr bo'yicha jamlar: kirim, xarajat (jamg'armasiz) va jamg'arma alohida.
+function renderSummary(el, sm){
+  if(!el || !sm) return;
+  el.innerHTML = `<div class="sumtile"><div class="sl">➕ Kirim</div><div class="sv inc">${fmt(sm.income)}</div></div>
+    <div class="sumtile"><div class="sl">➖ Xarajat</div><div class="sv">${fmt(sm.expense)}</div></div>
+    <div class="sumtile"><div class="sl">🐷 Jamg'arma</div><div class="sv">${fmt(sm.savings)}</div></div>`;
+}
+
+// Qarzlar — davr filtridan qat'i nazar, butun davr bo'yicha (qarz oy
+// almashganda yo'qolib qolmaydi).
+async function loadDebts(el){
+  if(!el) return;
+  let rows;
+  try{ rows = await api("/api/debts"); }catch(e){ return; }
+  if(!Array.isArray(rows) || !rows.length) return;
+  DEBT_NAMES = rows.map(d=>d.name).filter(n=>n && n!=="Ismsiz");
+  el.innerHTML = '<div class="sechead">🤝 QARZLAR · butun davr</div><div class="sheet"></div>';
+  const sheet = el.querySelector(".sheet");
+  rows.forEach(d=>{
+    const r = document.createElement("div");
+    r.className = "debtrow";
+    const cls = d.balance > 0 ? "inc" : d.balance < 0 ? "neg" : "";
+    const st = d.balance > 0 ? "sizga qarzdor" : d.balance < 0 ? "siz qarzdorsiz" : "yopilgan";
+    r.innerHTML = `<div class="ico">👤</div>
+      <div class="nm"><div class="dnm">${esc(d.name)}</div>
+        <div class="lsub">➖ ${fmt(d.given)} · ➕ ${fmt(d.received)}</div></div>
+      <div class="bal"><div class="${cls}">${fmt(Math.abs(d.balance))}</div><div class="dst">${st}</div></div>`;
+    sheet.appendChild(r);
+  });
+}
+
 async function loadStats(){
   const view = document.getElementById("stats");
-  view.innerHTML = filterBar("stats") + '<div class="loading">Yuklanmoqda…</div>';
+  view.innerHTML = filterBar("stats") + `<div class="sumrow"></div>
+    <div class="kindtabs">
+      <button class="period${STATS_KIND==="expense"?" active":""}" data-k="expense">➖ Xarajatlar</button>
+      <button class="period${STATS_KIND==="income"?" active":""}" data-k="income">➕ Kirimlar</button>
+    </div><div class="loading">Yuklanmoqda…</div><div class="debts"></div>`;
   bindFilters("stats", loadStats);
+  view.querySelectorAll(".kindtabs .period").forEach(b=>{
+    b.onclick = ()=>{ haptic(); STATS_KIND = b.dataset.k; loadStats(); };
+  });
+  loadDebts(view.querySelector(".debts"));
   try{
-    const data = await api("/api/stats?"+filterQuery("stats"));
+    const data = await api("/api/stats?"+filterQuery("stats")+"&kind="+STATS_KIND);
+    renderSummary(view.querySelector(".sumrow"), data.summary);
     const body = view.querySelector(".loading");
     if(!data.items.length){
-      body.outerHTML = '<div class="empty"><div class="big">📭</div>Bu davrda xarajat yo\'q</div>'; return;
+      const what = STATS_KIND==="income" ? "kirim" : "xarajat";
+      body.outerHTML = `<div class="empty"><div class="big">📭</div>Bu davrda ${what} yo'q</div>`; return;
     }
     const slices = sliceData(data.items);
     // Markaz bo'sh chiziladi va `showTotal()` bilan to'ldiriladi — matn
@@ -550,7 +713,7 @@ async function openCategory(item){
   view.querySelector(".backbtn").onclick = ()=>{ haptic(); loadStats(); };
   try{
     const rows = await api("/api/expenses?"+filterQuery("stats")
-      + "&category=" + encodeURIComponent(item.category));
+      + "&kind=" + STATS_KIND + "&category=" + encodeURIComponent(item.category));
     const body = view.querySelector(".loading");
     if(!rows.length){
       body.outerHTML = '<div class="empty"><div class="big">📭</div>Xarajat topilmadi</div>'; return;
@@ -569,7 +732,7 @@ async function loadList(){
     const rows = await api("/api/expenses?"+filterQuery("list"));
     const body = view.querySelector(".loading");
     if(!rows.length){
-      body.outerHTML='<div class="empty"><div class="big">📭</div>Xarajatlar yo\'q</div>'; return;
+      body.outerHTML='<div class="empty"><div class="big">📭</div>Tranzaksiyalar yo\'q</div>'; return;
     }
     body.outerHTML = '<div id="listrows"></div>';
     renderGrouped(document.getElementById("listrows"), rows);
@@ -606,7 +769,8 @@ function groupByDay(rows){
     const day = dayOf(exp);
     if(!cur || cur.day !== day){ cur = {day, items:[], total:0}; groups.push(cur); }
     cur.items.push(exp);
-    cur.total += exp.amount;
+    // Kun jami — o'sha kuni sarflangan pul: kirim va jamg'arma qo'shilmaydi.
+    if(!isIncome(exp) && exp.category !== SAVINGS) cur.total += exp.amount;
   });
   return groups;
 }
@@ -647,8 +811,11 @@ function listRow(exp){
     row.classList.toggle("uncat", !exp.category);
     row.querySelector(".lav").textContent = catEmoji(exp.category);
     row.querySelector(".lsub").textContent =
-      [time, exp.category || "Kategoriyalanmagan"].filter(Boolean).join(" · ");
-    row.querySelector(".lamt").textContent = fmt(exp.amount);
+      [time, exp.category || "Kategoriyalanmagan", exp.counterparty ? "👤 "+exp.counterparty : ""]
+        .filter(Boolean).join(" · ");
+    const amt = row.querySelector(".lamt");
+    amt.textContent = (isIncome(exp) ? "+" : "") + fmt(exp.amount);
+    amt.classList.toggle("inc", isIncome(exp));
     row.querySelector(".ltot").textContent =
       exp.original_amount ? `jami ${fmt(exp.original_amount)}` : "";
   };
@@ -656,7 +823,7 @@ function listRow(exp){
 
   const actions = row.querySelector(".actions");
   const chips = document.createElement("div"); chips.className="chips";
-  CATS.forEach(c=>{
+  catsFor(exp.kind).forEach(c=>{
     const b = document.createElement("button");
     b.className = "chip" + (c.value===exp.category ? " sel" : "");
     b.textContent = c.emoji;
@@ -664,11 +831,12 @@ function listRow(exp){
     b.onclick = async (ev)=>{
       ev.stopPropagation(); haptic();
       try{
-        await api("/api/categorize",{method:"POST",body:JSON.stringify({id:exp.id,category:c.value})});
-        exp.category = c.value;
-        chips.querySelectorAll(".chip").forEach(x=>x.classList.remove("sel"));
-        b.classList.add("sel");
-        refresh();
+        await pickCategory(exp, c, actions, ()=>{
+          chips.querySelectorAll(".chip").forEach(x=>x.classList.remove("sel"));
+          b.classList.add("sel");
+          const nb = actions.querySelector(".namebox"); if(nb) nb.remove();
+          refresh();
+        });
       }catch(err){ tg.showAlert ? tg.showAlert(err.message) : alert(err.message); }
     };
     chips.appendChild(b);

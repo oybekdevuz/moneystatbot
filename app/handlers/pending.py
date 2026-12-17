@@ -1,4 +1,10 @@
-"""Kategoriyalanmagan (pending) xarajatlarni bittalab kategoriyalash oqimi."""
+"""Kategoriyalanmagan (pending) tranzaksiyalarni bittalab kategoriyalash oqimi.
+
+Kirim (➕) ham, xarajat (➖) ham shu oqimdan o'tadi — tugmalar yozuv turiga
+qarab chiqadi.
+"""
+import html
+
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
@@ -8,11 +14,13 @@ from aiogram.types import (
     Message,
 )
 
+from app.categories import INCOME, is_debt, is_valid_category
 from app.config import settings
 from app.db.base import async_session
-from app.db.models import Category, Expense
-from app.keyboards.categories import get_pending_category_keyboard
+from app.db.models import Expense
+from app.keyboards.categories import KIND_LABEL, get_pending_category_keyboard
 from app.services import expense as expense_service
+from app.states.debt import CTX_PENDING, ask_counterparty
 from app.states.share import clear_share_state
 from app.utils.money import format_amount
 
@@ -22,7 +30,11 @@ router = Router()
 def _format_expense_body(exp: Expense) -> str:
     date = exp.transaction_time or exp.created_at
     date_str = date.strftime("%d.%m.%Y %H:%M") if date else "—"
-    text = f"📅 {date_str}\n💰 {format_amount(exp.amount)} UZS"
+    sign = "+" if exp.kind == INCOME else ""
+    text = (
+        f"{KIND_LABEL.get(exp.kind, '')}\n"
+        f"📅 {date_str}\n💰 {sign}{format_amount(exp.amount)} UZS"
+    )
     if exp.original_amount is not None:
         text += f"\n🧾 Jami to'lov: {format_amount(exp.original_amount)} UZS"
     text += (
@@ -31,6 +43,8 @@ def _format_expense_body(exp: Expense) -> str:
     )
     if exp.balance_after is not None:
         text += f"\n💵 Balans: {format_amount(exp.balance_after)} UZS"
+    if exp.counterparty:
+        text += f"\n👤 {html.escape(exp.counterparty)}"
     return text
 
 
@@ -57,7 +71,7 @@ async def send_pending_card(target, expense: Expense, remaining: int, edit: bool
     """
     await _responder(target, edit)(
         _format_pending(expense, remaining),
-        reply_markup=get_pending_category_keyboard(expense.id),
+        reply_markup=get_pending_category_keyboard(expense.id, expense.kind),
     )
 
 
@@ -86,7 +100,7 @@ async def send_next_pending(target, edit: bool) -> None:
         remaining = await expense_service.count_pending(session, settings.OWNER_ID)
 
     if not exp:
-        await _responder(target, edit)("✅ Barcha xarajatlar kategoriyalangan! 🎉")
+        await _responder(target, edit)("✅ Barcha tranzaksiyalar kategoriyalangan! 🎉")
         return
 
     await send_pending_card(target, exp, remaining, edit)
@@ -112,14 +126,10 @@ async def handle_pending_start(callback: CallbackQuery, state: FSMContext) -> No
 # ---- Kategoriya tanlash (pcat:<id>:<cat>) ----
 
 @router.callback_query(F.data.startswith("pcat:"))
-async def handle_pending_category(callback: CallbackQuery) -> None:
+async def handle_pending_category(callback: CallbackQuery, state: FSMContext) -> None:
     parts = callback.data.split(":", 2)
     expense_id = int(parts[1])
     category = parts[2]
-
-    if category not in {c.value for c in Category}:
-        await callback.answer("Noto'g'ri kategoriya")
-        return
 
     async with async_session() as session:
         expense = await expense_service.get_expense_by_id(session, expense_id)
@@ -137,10 +147,18 @@ async def handle_pending_category(callback: CallbackQuery) -> None:
             )
             await send_next_pending(callback, edit=True)
             return
+        # Kategoriya yozuv turiga mos bo'lishi shart: xarajatga "Oylik"
+        # yoki kirimga "Jamg'arma" yozilib qolmasin.
+        if not is_valid_category(expense.kind, category):
+            await callback.answer("Noto'g'ri kategoriya")
+            return
 
         await expense_service.update_expense(session, expense_id, category=category)
 
     await callback.answer(f"✅ {category}")
+    if is_debt(expense.kind, category):
+        await ask_counterparty(callback, state, expense_id, expense.kind, CTX_PENDING)
+        return
     await send_next_pending(callback, edit=True)
 
 
@@ -171,7 +189,7 @@ async def confirm_pending_delete(callback: CallbackQuery) -> None:
         ]
     )
     await callback.message.edit_text(
-        f"🗑 Bu xarajat o'chirilsinmi?\n\n{_format_expense_body(exp)}",
+        f"🗑 Bu yozuv o'chirilsinmi?\n\n{_format_expense_body(exp)}",
         reply_markup=kb,
     )
     await callback.answer()

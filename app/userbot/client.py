@@ -13,6 +13,7 @@ from pyrogram import Client, filters
 from pyrogram.handlers import MessageHandler
 from pyrogram.types import Message
 
+from app.categories import EXPENSE, INCOME
 from app.config import settings
 from app.db.base import async_session
 from app.parsers.base import parse_message
@@ -82,13 +83,14 @@ async def _handle_bank_message(client: Client, message: Message) -> None:
             await _notify_unparsed(username, text)
             return
 
-        if parsed.is_income:
-            return  # kirim — kuzatilmaydi
+        # Kirim (➕) ham saqlanadi — u ham kategoriyalanadi (Oylik, Biznes,
+        # Qarz, O'z kartamdan). Ilgari bu yerda jimgina tashlab yuborilardi.
+        kind = INCOME if parsed.is_income else EXPENSE
 
         # Dublikat: summa + tranzaksiya vaqti + balans bo'yicha
         if await expense_service.is_duplicate_by_content(
             session, parsed.amount, parsed.transaction_time, parsed.merchant,
-            balance_after=parsed.balance_after,
+            balance_after=parsed.balance_after, kind=kind,
         ):
             logger.info("Userbot: dublikat o'tkazib yuborildi (%s)", parsed.amount)
             return
@@ -96,6 +98,7 @@ async def _handle_bank_message(client: Client, message: Message) -> None:
         await expense_service.create_expense(
             session,
             user_id=settings.OWNER_ID,
+            kind=kind,
             amount=parsed.amount,
             category=None,  # pending — keyin eslatma orqali kategoriyalanadi
             merchant=parsed.merchant,
@@ -106,7 +109,9 @@ async def _handle_bank_message(client: Client, message: Message) -> None:
             source="userbot",
         )
 
-    logger.info("Userbot: pending saqlandi %s (%s)", parsed.amount, parsed.merchant or "-")
+    logger.info(
+        "Userbot: pending saqlandi %s %s (%s)", kind, parsed.amount, parsed.merchant or "-"
+    )
 
 
 def _build_client() -> Client:

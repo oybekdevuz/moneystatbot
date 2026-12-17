@@ -21,7 +21,11 @@ kategoriyalarga ajratadi va statistika ko'rsatadi.
   xabarlarini forward qilsangiz, summa, do'kon, karta va balans o'zi ajratiladi
 - 🤖 **Avtomatik rejim** (ixtiyoriy) — forward ham shart emas: bot bank
   xabarlarini o'zi o'qib, kategoriyalashni kutayotganlar ro'yxatiga qo'shadi
-- 🏷 **12 ta kategoriya** — bitta tugma bilan belgilash
+- 🏷 **14 ta xarajat va 5 ta kirim kategoriyasi** — bitta tugma bilan belgilash
+- ➕ **Kirim** — kartaga kelgan pul ham saqlanadi (Oylik, Biznes, Qarz…);
+  o'z kartangizdan o'z kartangizga o'tkazma hisobga olinmaydi
+- 🐷 **Jamg'arma** — jami xarajatga qo'shilmaydi, alohida ko'rsatiladi
+- 🤝 **Qarzlar** — kimga berdingiz / kimdan keldi, odam bo'yicha qoldiq
 - 🔔 **Eslatma** — kuniga 4 marta kategoriyalanmagan xarajatlar haqida
 - 📊 **Statistika** — kun, hafta, oy yoki ixtiyoriy sana oralig'i bo'yicha
 - 🤝 **Ulush ajratish** — do'stlar bilan bo'lingan to'lovda faqat o'z

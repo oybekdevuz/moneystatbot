@@ -14,7 +14,7 @@ MAIN_MENU = ReplyKeyboardMarkup(
         [KeyboardButton(text="📋 Xarajatlar"), KeyboardButton(text="📊 Statistika")],
         [KeyboardButton(text="📥 Fayl yuklash"), KeyboardButton(text="✏️ O'zgartirish")],
         [KeyboardButton(text="🏷 Kategoriyalash"), KeyboardButton(text="🕐 So'nggi xarajat")],
-        [KeyboardButton(text="⚙️ Sozlamalar")],
+        [KeyboardButton(text="🤝 Qarzlar"), KeyboardButton(text="⚙️ Sozlamalar")],
     ],
     resize_keyboard=True,
 )
@@ -28,7 +28,8 @@ MAIN_MENU_TEXTS = [button.text for row in MAIN_MENU.keyboard for button in row]
 async def cmd_start(message: Message) -> None:
     await message.answer(
         "👋 Salom! Men sizning xarajatlaringizni kuzatuvchi botman.\n\n"
-        "📲 UzCard yoki Humo botidan kelgan tranzaksiya xabarini menga forward qiling.",
+        "📲 UzCard yoki Humo botidan kelgan tranzaksiya xabarini menga forward qiling — "
+        "xarajat (➖) ham, kirim (➕) ham saqlanadi.",
         reply_markup=MAIN_MENU,
     )
 

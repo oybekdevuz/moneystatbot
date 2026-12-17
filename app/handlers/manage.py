@@ -1,4 +1,6 @@
 
+import html
+
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -9,10 +11,11 @@ from aiogram.types import (
     Message,
 )
 
+from app.categories import INCOME, is_debt, is_valid_category
 from app.config import settings
 from app.db.base import async_session
-from app.db.models import Category
 from app.handlers.start import MAIN_MENU_TEXTS
+from app.keyboards.categories import KIND_LABEL
 from app.keyboards.manage import (
     get_confirm_delete_keyboard,
     get_edit_category_keyboard,
@@ -20,6 +23,7 @@ from app.keyboards.manage import (
     get_expense_actions_keyboard,
 )
 from app.services import expense as expense_service
+from app.states.debt import CTX_MANAGE, ask_counterparty
 from app.states.share import clear_share_state
 from app.utils.money import format_amount, parse_amount
 
@@ -38,7 +42,8 @@ def _build_manage_list(expenses, page: int, total_pages: int) -> tuple[str, Inli
     for exp in expenses:
         date = exp.transaction_time or exp.created_at
         date_str = date.strftime("%d.%m") if date else "?"
-        label = f"{date_str} | {format_amount(exp.amount)} | {exp.category or '❓'}"
+        sign = "+" if exp.kind == INCOME else ""
+        label = f"{date_str} | {sign}{format_amount(exp.amount)} | {exp.category or '❓'}"
         rows.append(
             [InlineKeyboardButton(text=label, callback_data=f"manage_exp:{exp.id}")]
         )
@@ -90,10 +95,16 @@ def format_expense_card(expense) -> str:
     date = expense.transaction_time or expense.created_at
     date_str = date.strftime("%d.%m.%Y %H:%M") if date else "—"
 
-    text = f"📅 {date_str}\n💰 {format_amount(expense.amount)} UZS"
+    sign = "+" if expense.kind == INCOME else ""
+    text = (
+        f"{KIND_LABEL.get(expense.kind, '')}\n"
+        f"📅 {date_str}\n💰 {sign}{format_amount(expense.amount)} UZS"
+    )
     if expense.original_amount is not None:
         text += f"\n🧾 Jami to'lov: {format_amount(expense.original_amount)} UZS"
     text += f"\n🏷 {expense.category or '— (kategoriyalanmagan)'}\n🏪 {expense.merchant or '-'}"
+    if expense.counterparty:
+        text += f"\n👤 {html.escape(expense.counterparty)}"
     return text
 
 
@@ -113,7 +124,7 @@ async def show_expense_card(target, expense_id: int, edit: bool = True) -> None:
 
     await send(
         f"{format_expense_card(expense)}\n\nNima qilmoqchisiz?",
-        reply_markup=get_expense_actions_keyboard(expense_id),
+        reply_markup=get_expense_actions_keyboard(expense_id, expense.kind),
     )
 
 
@@ -128,7 +139,7 @@ async def show_expense_actions(callback: CallbackQuery) -> None:
 async def confirm_delete(callback: CallbackQuery) -> None:
     expense_id = int(callback.data.split(":")[1])
     await callback.message.edit_text(
-        "🗑 Rostdan ham bu xarajatni o'chirmoqchimisiz?",
+        "🗑 Rostdan ham bu yozuvni o'chirmoqchimisiz?",
         reply_markup=get_confirm_delete_keyboard(expense_id),
     )
     await callback.answer()
@@ -140,7 +151,7 @@ async def handle_delete(callback: CallbackQuery) -> None:
     async with async_session() as session:
         await expense_service.delete_expense(session, expense_id)
 
-    await callback.message.edit_text("✅ Xarajat o'chirildi.")
+    await callback.message.edit_text("✅ Yozuv o'chirildi.")
     await callback.answer()
 
 
@@ -150,13 +161,35 @@ async def cancel_delete(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
+async def _get(expense_id: int):
+    async with async_session() as session:
+        return await expense_service.get_expense_by_id(session, expense_id)
+
+
 @router.callback_query(F.data.startswith("edit_exp:"))
 async def show_edit_fields(callback: CallbackQuery) -> None:
     expense_id = int(callback.data.split(":")[1])
+    expense = await _get(expense_id)
+    if expense is None:
+        await callback.answer("❌ Yozuv topilmadi", show_alert=True)
+        return
     await callback.message.edit_text(
         "✏️ Nimani o'zgartirmoqchisiz?",
-        reply_markup=get_edit_field_keyboard(expense_id),
+        reply_markup=get_edit_field_keyboard(
+            expense_id, with_name=is_debt(expense.kind, expense.category)
+        ),
     )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("edit_name:"))
+async def edit_name(callback: CallbackQuery, state: FSMContext) -> None:
+    expense_id = int(callback.data.split(":")[1])
+    expense = await _get(expense_id)
+    if expense is None:
+        await callback.answer("❌ Yozuv topilmadi", show_alert=True)
+        return
+    await ask_counterparty(callback, state, expense_id, expense.kind, CTX_MANAGE)
     await callback.answer()
 
 
@@ -210,27 +243,44 @@ async def handle_new_amount(message: Message, state: FSMContext) -> None:
 @router.callback_query(F.data.startswith("edit_cat:"))
 async def show_edit_categories(callback: CallbackQuery) -> None:
     expense_id = int(callback.data.split(":")[1])
+    expense = await _get(expense_id)
+    if expense is None:
+        await callback.answer("❌ Yozuv topilmadi", show_alert=True)
+        return
     await callback.message.edit_text(
         "🏷 Yangi kategoriyani tanlang:",
-        reply_markup=get_edit_category_keyboard(expense_id),
+        reply_markup=get_edit_category_keyboard(expense_id, expense.kind),
     )
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("set_cat:"))
-async def handle_set_category(callback: CallbackQuery) -> None:
+async def handle_set_category(callback: CallbackQuery, state: FSMContext) -> None:
     parts = callback.data.split(":", 2)
     expense_id = int(parts[1])
     category = parts[2]
 
-    # Qo'shni ikki oqim (forward va pending) kategoriyani tekshiradi — bu yer
-    # ham tekshirsin, aks holda validatsiya izchil bo'lmaydi.
-    if category not in {c.value for c in Category}:
-        await callback.answer("Noto'g'ri kategoriya")
-        return
-
     async with async_session() as session:
-        await expense_service.update_expense(session, expense_id, category=category)
+        expense = await expense_service.get_expense_by_id(session, expense_id)
+        if expense is None:
+            await callback.answer("❌ Yozuv topilmadi", show_alert=True)
+            return
+        # Qo'shni ikki oqim (forward va pending) kategoriyani tekshiradi — bu
+        # yer ham tekshirsin. Kategoriya yozuv turiga ham mos bo'lishi kerak.
+        if not is_valid_category(expense.kind, category):
+            await callback.answer("Noto'g'ri kategoriya")
+            return
+        # Qarzdan boshqa kategoriyaga o'tilsa ism ma'nosiz bo'lib qoladi va
+        # qarzlar hisobotida eski odamning nomi bilan osilib turardi.
+        values = {"category": category}
+        if not is_debt(expense.kind, category):
+            values["counterparty"] = None
+        await expense_service.update_expense(session, expense_id, **values)
+
+    if is_debt(expense.kind, category):
+        await callback.answer(f"✅ {category}")
+        await ask_counterparty(callback, state, expense_id, expense.kind, CTX_MANAGE)
+        return
 
     await callback.message.edit_text(f"✅ Kategoriya yangilandi: {category}")
     await callback.answer()

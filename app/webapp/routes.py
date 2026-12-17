@@ -4,9 +4,18 @@ from decimal import Decimal
 
 from aiohttp import web
 
+from app.categories import (
+    EXPENSE,
+    INCOME,
+    KINDS,
+    categories_for,
+    clean_counterparty,
+    is_debt,
+    is_valid_category,
+)
 from app.config import settings
 from app.db.base import async_session
-from app.db.models import Category, Expense
+from app.db.models import Expense
 from app.keyboards.categories import (
     CATEGORY_EMOJI,
     UNCATEGORIZED_EMOJI,
@@ -20,7 +29,6 @@ from app.utils.time import now as local_now
 from app.webapp.auth import is_owner
 
 _INDEX_PATH = os.path.join(os.path.dirname(__file__), "index.html")
-_VALID_CATEGORIES = {c.value for c in Category}
 
 
 def _init_data(request: web.Request) -> str:
@@ -54,10 +62,34 @@ def _filters(request: web.Request) -> tuple[dict, web.Response | None]:
     return {"start": start, "end": end}, None
 
 
+def _kind_param(request: web.Request) -> tuple[str | None, web.Response | None]:
+    raw = request.query.get("kind")
+    if not raw:
+        return None, None
+    if raw not in KINDS:
+        return None, web.json_response({"error": "bad kind"}, status=400)
+    return raw, None
+
+
+def _category_values(body: dict, kind: str) -> tuple[dict, web.Response | None]:
+    """Kategoriya + ism (qarz bo'lsa). Kategoriya tranzaksiya turiga mos bo'lishi shart."""
+    category = body.get("category")
+    if not is_valid_category(kind, category):
+        return {}, web.json_response({"error": "bad category"}, status=400)
+    values = {"category": category}
+    # Qarz bo'lmagan kategoriyada ism saqlanmaydi (eski ism ham o'chadi) —
+    # aks holda qarzlar hisobotida osilib qolardi.
+    values["counterparty"] = (
+        clean_counterparty(body.get("counterparty")) if is_debt(kind, category) else None
+    )
+    return values, None
+
+
 def _serialize(e: Expense) -> dict:
     date = e.transaction_time or e.created_at
     return {
         "id": e.id,
+        "kind": e.kind,
         "amount": float(e.amount),
         "original_amount": float(e.original_amount) if e.original_amount is not None else None,
         "merchant": e.merchant,
@@ -65,6 +97,7 @@ def _serialize(e: Expense) -> dict:
         "card_last4": e.card_last4,
         "balance_after": float(e.balance_after) if e.balance_after is not None else None,
         "category": e.category,
+        "counterparty": e.counterparty,
         "date": date.strftime("%d.%m.%Y %H:%M") if date else None,
         # Mini App kunlar bo'yicha guruhlash va vaqtni ko'rsatish uchun
         # tayyor matnni emas, tuzilgan qiymatni ishlatadi.
@@ -81,8 +114,14 @@ async def api_categories(request: web.Request) -> web.Response:
     if not _require_owner(request):
         return web.json_response({"error": "unauthorized"}, status=401)
     data = [
-        {"value": c.value, "emoji": CATEGORY_EMOJI.get(c.value, "")}
-        for c in Category
+        {
+            "value": value,
+            "emoji": CATEGORY_EMOJI.get(value, ""),
+            "kind": kind,
+            "debt": is_debt(kind, value),
+        }
+        for kind in KINDS
+        for value in categories_for(kind)
     ]
     return web.json_response(data)
 
@@ -101,6 +140,9 @@ async def api_expenses(request: web.Request) -> web.Response:
     rng, error = _filters(request)
     if error is not None:
         return error
+    kind, error = _kind_param(request)
+    if error is not None:
+        return error
 
     # Statistikadan kategoriya ustiga bosilganda shu kategoriya bo'yicha
     # tranzaksiyalar so'raladi. Kategoriyalanmaganlar bazada NULL, shuning
@@ -114,6 +156,7 @@ async def api_expenses(request: web.Request) -> web.Response:
             settings.OWNER_ID,
             category=None if only_uncategorized else category,
             only_uncategorized=only_uncategorized,
+            kind=kind,
             **rng,
         )
     return web.json_response([_serialize(e) for e in rows])
@@ -125,11 +168,16 @@ async def api_stats(request: web.Request) -> web.Response:
     rng, error = _filters(request)
     if error is not None:
         return error
+    kind, error = _kind_param(request)
+    if error is not None:
+        return error
+    kind = kind or EXPENSE
 
     async with async_session() as session:
         rows = await stats_service.get_category_stats(
-            session, settings.OWNER_ID, **rng
+            session, settings.OWNER_ID, kind=kind, **rng
         )
+        summary = await stats_service.get_summary(session, settings.OWNER_ID, **rng)
     total = sum(float(a) for _, a in rows)
     data = [
         {
@@ -140,7 +188,16 @@ async def api_stats(request: web.Request) -> web.Response:
         }
         for cat, amount in rows
     ]
-    return web.json_response({"total": total, "items": data})
+    return web.json_response({
+        "kind": kind,
+        "total": total,
+        "items": data,
+        "summary": {
+            "income": float(summary.income),
+            "expense": float(summary.expense),
+            "savings": float(summary.savings),
+        },
+    })
 
 
 async def api_categorize(request: web.Request) -> web.Response:
@@ -151,12 +208,15 @@ async def api_categorize(request: web.Request) -> web.Response:
         expense_id = int(body["id"])
     except (KeyError, ValueError, TypeError):
         return web.json_response({"error": "bad id"}, status=400)
-    category = body.get("category")
-    if category not in _VALID_CATEGORIES:
-        return web.json_response({"error": "bad category"}, status=400)
     async with async_session() as session:
-        await expense_service.update_expense(session, expense_id, category=category)
-    return web.json_response({"ok": True})
+        expense = await expense_service.get_expense_by_id(session, expense_id)
+        if expense is None:
+            return web.json_response({"error": "not found"}, status=404)
+        values, error = _category_values(body, expense.kind)
+        if error is not None:
+            return error
+        await expense_service.update_expense(session, expense_id, **values)
+    return web.json_response({"ok": True, "counterparty": values["counterparty"]})
 
 
 async def api_manual(request: web.Request) -> web.Response:
@@ -164,9 +224,12 @@ async def api_manual(request: web.Request) -> web.Response:
         return web.json_response({"error": "unauthorized"}, status=401)
     body = await request.json()
 
-    category = body.get("category")
-    if category not in _VALID_CATEGORIES:
-        return web.json_response({"error": "bad category"}, status=400)
+    kind = body.get("kind") or EXPENSE
+    if kind not in KINDS:
+        return web.json_response({"error": "bad kind"}, status=400)
+    values, error = _category_values(body, kind)
+    if error is not None:
+        return error
 
     amount = parse_amount(str(body.get("amount", "")))
     if amount is None:
@@ -181,9 +244,10 @@ async def api_manual(request: web.Request) -> web.Response:
         exp = await expense_service.create_expense(
             session,
             user_id=settings.OWNER_ID,
+            kind=kind,
             amount=amount,
-            category=category,
             merchant=merchant,
+            **values,
             source="manual",
             transaction_time=now_local,
         )
@@ -204,6 +268,8 @@ async def api_share(request: web.Request) -> web.Response:
         expense = await expense_service.get_expense_by_id(session, expense_id)
         if expense is None:
             return web.json_response({"error": "not found"}, status=404)
+        if expense.kind == INCOME:
+            return web.json_response({"error": "Ulush faqat xarajat uchun"}, status=400)
 
         if body.get("reset"):
             expense = await expense_service.reset_share(session, expense_id)
@@ -239,12 +305,29 @@ async def api_delete(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def api_debts(request: web.Request) -> web.Response:
+    if not _require_owner(request):
+        return web.json_response({"error": "unauthorized"}, status=401)
+    async with async_session() as session:
+        lines = await stats_service.get_debts(session, settings.OWNER_ID)
+    return web.json_response([
+        {
+            "name": d.name,
+            "given": float(d.given),
+            "received": float(d.received),
+            "balance": float(d.balance),
+        }
+        for d in lines
+    ])
+
+
 def setup_webapp_routes(app: web.Application) -> None:
     app.router.add_get("/app", index)
     app.router.add_get("/api/categories", api_categories)
     app.router.add_get("/api/pending", api_pending)
     app.router.add_get("/api/expenses", api_expenses)
     app.router.add_get("/api/stats", api_stats)
+    app.router.add_get("/api/debts", api_debts)
     app.router.add_post("/api/categorize", api_categorize)
     app.router.add_post("/api/manual", api_manual)
     app.router.add_post("/api/share", api_share)
