@@ -28,7 +28,32 @@ class Category(str, enum.Enum):
     TELEFON = "Telefon"
     QARZ_BERISH = "Qarz berish"
     NAQDLASHTIRISH = "Naqdlashtirish"
+    BIZNES = "Biznes"
+    # Jami xarajatga qo'shilmaydi — statistikada alohida ko'rsatiladi
+    # (`app.categories.SAVINGS_CATEGORY`).
+    JAMGARMA = "Jamg'arma"
     BOSHQA = "Boshqa"
+
+
+class IncomeCategory(str, enum.Enum):
+    """Kirim kategoriyalari.
+
+    Nomlar xarajat kategoriyalari bilan bir xil bo'lishi mumkin ("Biznes",
+    "Boshqa") — kategoriya har doim `kind` bilan birga tekshiriladi.
+    """
+
+    OYLIK = "Oylik"
+    BIZNES = "Biznes"
+    QARZ = "Qarz"
+    # O'z kartasidan o'z kartasiga o'tkazma — kirim ham, xarajat ham emas,
+    # statistikada umuman hisobga olinmaydi (`app.categories.OWN_TRANSFER_CATEGORY`).
+    OZ_KARTAM = "O'z kartamdan"
+    BOSHQA = "Boshqa"
+
+
+class Kind(str, enum.Enum):
+    EXPENSE = "expense"
+    INCOME = "income"
 
 
 class Expense(Base):
@@ -41,8 +66,16 @@ class Expense(Base):
     amount: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False)
     # NULL = to'lov to'liq o'ziniki. Aks holda — kartadan chiqqan asl (umumiy) summa
     original_amount: Mapped[float | None] = mapped_column(Numeric(15, 2), nullable=True)
+    # 'expense' (kartadan chiqqan, ➖) yoki 'income' (kartaga kelgan, ➕).
+    # Jadval nomi tarixiy sababga ko'ra `expenses` bo'lib qoldi.
+    kind: Mapped[str] = mapped_column(
+        String(10), nullable=False, default=Kind.EXPENSE.value,
+        server_default=Kind.EXPENSE.value,
+    )
     # NULL = hali kategoriyalanmagan (pending) — userbot avtomatik saqlaganda shunday bo'ladi
     category: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    # Qarz kategoriyalarida: kimga berildi / kimdan keldi
+    counterparty: Mapped[str | None] = mapped_column(String(100), nullable=True)
     merchant: Mapped[str | None] = mapped_column(String(255), nullable=True)
     card_type: Mapped[str | None] = mapped_column(String(10), nullable=True)
     card_last4: Mapped[str | None] = mapped_column(String(10), nullable=True)

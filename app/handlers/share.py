@@ -19,6 +19,7 @@ from aiogram.types import (
     Message,
 )
 
+from app.categories import INCOME
 from app.db.base import async_session
 from app.handlers.manage import show_expense_card
 from app.handlers.pending import send_pending_card_by_id
@@ -126,6 +127,11 @@ async def open_share(callback: CallbackQuery) -> None:
 
     if not expense:
         await callback.answer("❌ Xarajat topilmadi", show_alert=True)
+        return
+    # Tugma kirim kartochkasida chiqmaydi, lekin eski xabardagi tugma
+    # bosilishi mumkin — kirimni "bo'lishib" bo'lmaydi.
+    if expense.kind == INCOME:
+        await callback.answer("Ulush faqat xarajat uchun", show_alert=True)
         return
 
     total = expense.original_amount or expense.amount

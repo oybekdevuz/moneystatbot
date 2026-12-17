@@ -23,6 +23,7 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
+from app.categories import EXPENSE, INCOME
 from app.config import settings
 from app.db.base import async_session
 from app.handlers.pending import send_pending_card
@@ -47,6 +48,8 @@ def _format_existing_expense(exp) -> str:
     if exp.original_amount is not None:
         text += f"\n🧾 Jami to'lov: {format_amount(exp.original_amount)} UZS"
     text += f"\n🏷 {exp.category or '— (kategoriyalanmagan)'}\n🏪 {exp.merchant or '-'}"
+    if exp.kind == INCOME:
+        text = "➕ Kirim\n" + text
     return text
 
 
@@ -57,11 +60,12 @@ async def _save_pending(
     forward_chat_id: int | None = None,
     forward_message_id: int | None = None,
 ) -> None:
-    """Xarajatni kategoriyasiz saqlaydi va uning kartochkasini ko'rsatadi."""
+    """Yozuvni kategoriyasiz saqlaydi va uning kartochkasini ko'rsatadi."""
     async with async_session() as session:
         expense = await expense_service.create_expense(
             session,
             user_id=settings.OWNER_ID,
+            kind=INCOME if (parsed and parsed.is_income) else EXPENSE,
             amount=amount,
             category=None,
             merchant=parsed.merchant if parsed else None,
@@ -101,12 +105,6 @@ async def handle_forward(message: Message, state: FSMContext) -> None:
     text = message.text or message.caption or ""
     parsed = parse_message(text)
 
-    # Kirim tekshiruvi dublikatdan OLDIN: aks holda summasi mavjud xarajatga
-    # mos tushgan kirim "allaqachon saqlangan" deb xabar qilinardi.
-    if parsed and parsed.is_income:
-        await message.answer("➕ Kirim tranzaksiyasi — o'tkazib yuborildi.")
-        return
-
     forward_chat_id, forward_message_id = _forward_source(message)
 
     if parsed is None:
@@ -128,9 +126,12 @@ async def handle_forward(message: Message, state: FSMContext) -> None:
         return
 
     async with async_session() as session:
+        # Kirim faqat kirimlar bilan solishtiriladi: aks holda summasi mavjud
+        # xarajatga mos tushgan kirim "allaqachon saqlangan" deb xabar qilinardi.
         existing = await expense_service.is_duplicate_by_content(
             session, parsed.amount, parsed.transaction_time, parsed.merchant,
             balance_after=parsed.balance_after,
+            kind=INCOME if parsed.is_income else EXPENSE,
         )
 
     if existing:

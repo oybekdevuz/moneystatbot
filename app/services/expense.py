@@ -4,6 +4,7 @@ from decimal import Decimal
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.categories import EXPENSE, counterparty_key
 from app.db.models import Expense
 from app.services.periods import DEFAULT_PERIOD, period_start
 from app.utils.time import now as local_now
@@ -48,8 +49,13 @@ async def is_duplicate_by_content(
     transaction_time: datetime | None = None,
     merchant: str | None = None,
     balance_after: Decimal | None = None,
+    kind: str = EXPENSE,
 ) -> Expense | None:
     """Dublikatni mazmun bo'yicha topadi.
+
+    Faqat bir xil turdagi (`kind`) yozuvlar solishtiriladi: o'z kartasidan
+    o'z kartasiga o'tkazmada ➖ va ➕ xabarlari bir xil summa va bir xil
+    daqiqada keladi — ikkinchisi "dublikat" deb tashlab yuborilmasin.
 
     Ulush ajratilgan bo'lsa `amount` kamaygan bo'ladi — shuning uchun kartadan
     chiqqan asl summa (`original_amount`) bo'yicha ham tekshiriladi.
@@ -70,13 +76,15 @@ async def is_duplicate_by_content(
     """
     target = Decimal(amount)
     amount_match = or_(Expense.amount == target, Expense.original_amount == target)
+    same_kind = Expense.kind == kind
 
     if transaction_time is not None:
         stmt = select(Expense).where(
-            amount_match, Expense.transaction_time == transaction_time
+            same_kind, amount_match, Expense.transaction_time == transaction_time
         )
     else:
         stmt = select(Expense).where(
+            same_kind,
             amount_match,
             Expense.transaction_time.is_(None),
             Expense.created_at >= local_now() - DUPLICATE_WINDOW,
@@ -134,10 +142,12 @@ async def get_next_pending(session: AsyncSession, user_id: int) -> Expense | Non
     return result.scalar_one_or_none()
 
 
-async def get_latest_expense(session: AsyncSession, user_id: int) -> Expense | None:
+async def get_latest_expense(
+    session: AsyncSession, user_id: int, kind: str = EXPENSE
+) -> Expense | None:
     stmt = (
         select(Expense)
-        .where(Expense.user_id == user_id)
+        .where(Expense.user_id == user_id, Expense.kind == kind)
         .order_by(*order_by())
         .limit(1)
     )
@@ -154,6 +164,7 @@ async def get_expenses(
     end: datetime | None = None,
     category: str | None = None,
     only_uncategorized: bool = False,
+    kind: str | None = None,
 ) -> list[Expense]:
     """Davr yoki aniq sana oralig'i bo'yicha xarajatlar.
 
@@ -167,6 +178,8 @@ async def get_expenses(
     stmt = select(Expense).where(Expense.user_id == user_id, sort_column() >= start)
     if end is not None:
         stmt = stmt.where(sort_column() < end)
+    if kind is not None:
+        stmt = stmt.where(Expense.kind == kind)
     if only_uncategorized:
         stmt = stmt.where(Expense.category.is_(None))
     elif category:
@@ -249,3 +262,29 @@ async def delete_expense(session: AsyncSession, expense_id: int) -> None:
     stmt = delete(Expense).where(Expense.id == expense_id)
     await session.execute(stmt)
     await session.commit()
+
+
+async def get_recent_counterparties(
+    session: AsyncSession, user_id: int, limit: int = 6
+) -> list[str]:
+    """Oxirgi yozilgan ismlar (takrorsiz) — qarz tanlanganda tez tanlash uchun.
+
+    Bir odamning ismi har safar boshqacha yozilsa ("Alisher", "alisher")
+    qarzlar hisoboti bo'linib ketmasligi uchun tugma sifatida taklif qilinadi.
+    """
+    stmt = (
+        select(Expense.counterparty)
+        .where(Expense.user_id == user_id, Expense.counterparty.is_not(None))
+        .order_by(Expense.id.desc())
+        .limit(100)
+    )
+    names: list[str] = []
+    seen: set[str] = set()
+    for (name,) in (await session.execute(stmt)).all():
+        key = counterparty_key(name)
+        if key and key not in seen:
+            seen.add(key)
+            names.append(name)
+            if len(names) >= limit:
+                break
+    return names
